@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,7 +20,8 @@ func main() {
 
 	chanSingleHashIn := make(chan interface{}, len(dataList))
 	chanSingleHashOut := make(chan interface{}, len(dataList))
-	chanMultiHashOut := make(chan interface{}, len(dataList))
+	chanMultiHash := make(chan interface{}, len(dataList))
+	chanCombineResults := make(chan interface{}, 1)
 
 	// Первый этап, кладём значения в канал chanSingleHashIn
 	go func() {
@@ -37,18 +39,31 @@ func main() {
 
 	// Третий этап, кладём и получаем данные из канала MultiHash
 	go func() {
-		defer close(chanMultiHashOut)
-		MultiHash(chanSingleHashOut, chanMultiHashOut)
+		defer close(chanMultiHash)
+		MultiHash(chanSingleHashOut, chanMultiHash)
 	}()
 
-	for result := range chanMultiHashOut {
+	// Четвёртый этап, кладем результат в CombineResults сортируем и возвращаем строку через канал
+	go func() {
+		defer close(chanCombineResults)
+		CombineResults(chanMultiHash, chanCombineResults)
+	}()
+
+	for result := range chanCombineResults {
 		fmt.Printf("result: %v\n", result)
 	}
 
 	fmt.Println("All goroutines completed")
 }
 
-func ExecutePipeline(...job) {}
+func ExecutePipeline(job ...job) {
+	//in := make(chan interface{}, sequenceLength)
+	//out := make(chan interface{}, sequenceLength)
+	//
+	//for _, work := range job {
+	//	fmt.Println("job !!!", work(in, out))
+	//}
+}
 
 func SingleHash(in, out chan interface{}) {
 	for value := range in {
@@ -121,7 +136,19 @@ func MultiHash(in, out chan interface{}) {
 	}
 }
 
-func CombineResults(in, out chan interface{}) {}
+func CombineResults(in, out chan interface{}) {
+	// TODO: заменить на константу
+	hashes := make([]string, 0, 3)
+
+	for value := range in {
+		hashes = append(hashes, value.(string))
+	}
+
+	sort.Strings(hashes)
+
+	result := strings.Join(hashes, "_")
+	out <- result
+}
 
 func createHashString(hashSlice []HashResult) string {
 	var result string
