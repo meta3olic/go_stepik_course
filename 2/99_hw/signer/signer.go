@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,129 +17,119 @@ type HashResult struct {
 }
 
 func main() {
-	dataList := []string{"0", "1", "2"}
+	start := time.Now()
 
-	chanSingleHashIn := make(chan interface{}, len(dataList))
-	chanSingleHashOut := make(chan interface{}, len(dataList))
-	chanMultiHash := make(chan interface{}, len(dataList))
-	chanCombineResults := make(chan interface{}, 1)
+	dataList := []int{0, 1, 1, 2, 3, 5, 8}
 
-	// Первый этап, кладём значения в канал chanSingleHashIn
-	go func() {
-		defer close(chanSingleHashIn)
-		for _, data := range dataList {
-			chanSingleHashIn <- data
-		}
-	}()
-
-	// Второй этап, кладём и получаем данные из канала SingleHash
-	go func() {
-		defer close(chanSingleHashOut)
-		SingleHash(chanSingleHashIn, chanSingleHashOut)
-	}()
-
-	// Третий этап, кладём и получаем данные из канала MultiHash
-	go func() {
-		defer close(chanMultiHash)
-		MultiHash(chanSingleHashOut, chanMultiHash)
-	}()
-
-	// Четвёртый этап, кладем результат в CombineResults сортируем и возвращаем строку через канал
-	go func() {
-		defer close(chanCombineResults)
-		CombineResults(chanMultiHash, chanCombineResults)
-	}()
-
-	for result := range chanCombineResults {
-		fmt.Printf("result: %v\n", result)
+	hashSignJobs := []job{
+		job(func(in, out chan interface{}) {
+			for _, num := range dataList {
+				out <- num
+			}
+		}),
+		job(func(in, out chan interface{}) {
+			SingleHash(in, out)
+		}),
+		job(func(in, out chan interface{}) {
+			MultiHash(in, out)
+		}),
+		job(func(in, out chan interface{}) {
+			CombineResults(in, out)
+		}),
 	}
 
+	ExecutePipeline(hashSignJobs...)
+
 	fmt.Println("All goroutines completed")
+
+	elapsed := time.Since(start)
+	fmt.Printf("Скрипт отработал за: %s\n", elapsed)
 }
 
-func ExecutePipeline(job ...job) {
-	//in := make(chan interface{}, sequenceLength)
-	//out := make(chan interface{}, sequenceLength)
-	//
-	//for _, work := range job {
-	//	fmt.Println("job !!!", work(in, out))
-	//}
+func ExecutePipeline(jobs ...job) {
+	inChan := make(chan interface{})
+	close(inChan)
+
+	for _, work := range jobs {
+		outChan := make(chan interface{})
+
+		go func(work job, in, out chan interface{}) {
+			defer close(out)
+			work(in, out)
+		}(work, inChan, outChan)
+
+		inChan = outChan
+	}
+
+	for result := range inChan {
+		fmt.Printf("result: %v\n", result)
+	}
 }
 
 func SingleHash(in, out chan interface{}) {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
 	for value := range in {
-		crc32Ch := make(chan string)
-		md5Ch := make(chan string)
+		data := fmt.Sprint(value)
+		wg.Add(1)
 
-		go func(out chan<- string) {
-			crc32 := DataSignerCrc32(value.(string))
-			out <- crc32
-		}(crc32Ch)
+		go func(data string) {
+			defer wg.Done()
+			crc32Ch := make(chan string, 1)
 
-		go func(out chan<- string) {
-			md5Value := DataSignerMd5(value.(string))
-			md5 := DataSignerCrc32(md5Value)
-			out <- md5
-		}(md5Ch)
+			go func() {
+				crc32Ch <- DataSignerCrc32(data)
+			}()
 
-		crc32 := <-crc32Ch
-		md5 := <-md5Ch
+			mu.Lock()
+			md5OfData := DataSignerMd5(data)
+			mu.Unlock()
 
-		go func() {
-			close(crc32Ch)
-			close(md5Ch)
-		}()
+			crc32OfData := <-crc32Ch
+			crc32OfMD5 := DataSignerCrc32(md5OfData)
 
-		out <- fmt.Sprintf("%s~%s", crc32, md5)
+			out <- crc32OfData + "~" + crc32OfMD5
+
+		}(data)
 	}
+	wg.Wait()
 }
 
 func MultiHash(in, out chan interface{}) {
 	var wg sync.WaitGroup
 
-	count := 5
-
 	for value := range in {
-		start := time.Now()
-		hashCh := make(chan HashResult, count)
-		hashSlice := make([]HashResult, 0, count)
+		data := fmt.Sprint(value)
+		wg.Add(1)
 
-		for index := 0; index <= count; index++ {
-			wg.Add(1)
+		go func(data string) {
+			defer wg.Done()
 
-			go func(index int) {
-				defer wg.Done()
-				prepareHashString := fmt.Sprintf("%d%s", index, value.(string))
-				resultHash := DataSignerCrc32(prepareHashString)
+			var hashWG sync.WaitGroup
 
-				hashCh <- HashResult{
-					Index: index,
-					Hash:  resultHash,
-				}
-			}(index)
-		}
+			var hashes [6]string
 
-		go func() {
-			wg.Wait()
-			close(hashCh)
-		}()
+			for index := range hashes {
+				hashWG.Add(1)
 
-		for hashChain := range hashCh {
-			hashSlice = append(hashSlice, hashChain)
-		}
+				go func(index int) {
+					defer hashWG.Done()
 
-		result := createHashString(hashSlice)
+					hashString := strconv.Itoa(index) + data
+					hashes[index] = DataSignerCrc32(hashString)
+				}(index)
+			}
+			hashWG.Wait()
 
-		out <- result
-
-		elapsed := time.Since(start)
-		fmt.Printf("Скрипт отработал за: %s\n", elapsed)
+			out <- strings.Join(hashes[:], "")
+		}(data)
 	}
+	wg.Wait()
 }
 
 func CombineResults(in, out chan interface{}) {
-	// TODO: заменить на константу
-	hashes := make([]string, 0, 3)
+	var hashes []string
 
 	for value := range in {
 		hashes = append(hashes, value.(string))
@@ -148,18 +139,4 @@ func CombineResults(in, out chan interface{}) {
 
 	result := strings.Join(hashes, "_")
 	out <- result
-}
-
-func createHashString(hashSlice []HashResult) string {
-	var result string
-
-	sort.Slice(hashSlice, func(i, j int) bool {
-		return hashSlice[i].Index < hashSlice[j].Index
-	})
-
-	for _, hashItem := range hashSlice {
-		result = fmt.Sprintf("%s%s", result, hashItem.Hash)
-	}
-
-	return result
 }
