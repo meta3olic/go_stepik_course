@@ -9,12 +9,7 @@ import (
 	"time"
 )
 
-const sequenceLength = 6
-
-type HashResult struct {
-	Index int
-	Hash  string
-}
+var md5Mu sync.Mutex
 
 func main() {
 	start := time.Now()
@@ -39,8 +34,6 @@ func main() {
 	}
 
 	ExecutePipeline(hashSignJobs...)
-
-	fmt.Println("All goroutines completed")
 
 	elapsed := time.Since(start)
 	fmt.Printf("Скрипт отработал за: %s\n", elapsed)
@@ -67,33 +60,42 @@ func ExecutePipeline(jobs ...job) {
 }
 
 func SingleHash(in, out chan interface{}) {
-	var mu sync.Mutex
 	var wg sync.WaitGroup
 
 	for value := range in {
 		data := fmt.Sprint(value)
+
 		wg.Add(1)
 
 		go func(data string) {
 			defer wg.Done()
-			crc32Ch := make(chan string, 1)
 
-			go func() {
-				crc32Ch <- DataSignerCrc32(data)
-			}()
-
-			mu.Lock()
-			md5OfData := DataSignerMd5(data)
-			mu.Unlock()
-
-			crc32OfData := <-crc32Ch
-			crc32OfMD5 := DataSignerCrc32(md5OfData)
-
-			out <- crc32OfData + "~" + crc32OfMD5
-
+			out <- calculateSingleHash(data)
 		}(data)
 	}
+
 	wg.Wait()
+}
+
+func calculateSingleHash(data string) string {
+	crc32Ch := make(chan string, 1)
+
+	go func() {
+		crc32Ch <- DataSignerCrc32(data)
+	}()
+
+	md5Hash := calculateMD5(data)
+	md5CRC32 := DataSignerCrc32(md5Hash)
+	dataCRC32 := <-crc32Ch
+
+	return dataCRC32 + "~" + md5CRC32
+}
+
+func calculateMD5(data string) string {
+	md5Mu.Lock()
+	defer md5Mu.Unlock()
+
+	return DataSignerMd5(data)
 }
 
 func MultiHash(in, out chan interface{}) {
